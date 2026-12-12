@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  detect:
+    name: Detect changed POCs
+    runs-on: ubuntu-latest
+    outputs:
+      folders: ${{ steps.find.outputs.folders }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: find
+        name: Find changed top-level folders with a Makefile
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            BASE="$PR_BASE"
+          else
+            BASE="$PUSH_BEFORE"
+          fi
+
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] \
+             || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            echo "No usable base commit; checking all top-level folders."
+            CANDIDATES=$(find . -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\n')
+          else
+            CANDIDATES=$(git diff --name-only "$BASE" HEAD | grep '/' | cut -d/ -f1 | sort -u)
+          fi
+
+          FOLDERS=()
+          for d in $CANDIDATES; do
+            case "$d" in .*) continue ;; esac
+            [ -f "$d/Makefile" ] && FOLDERS+=("$d")
+          done
+
+          JSON=$(printf '%s\n' "${FOLDERS[@]}" | jq -R . | jq -cs 'map(select(length > 0))')
+          echo "Changed POC folders: $JSON"
+          echo "folders=$JSON" >> "$GITHUB_OUTPUT"
+
+  poc:
+    name: ${{ matrix.folder }}
+    needs: detect
+    if: needs.detect.outputs.folders != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        folder: ${{ fromJSON(needs.detect.outputs.folders) }}
+    defaults:
+      run:
+        working-directory: ${{ matrix.folder }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: astral-sh/setup-uv@v5
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: make up
+        run: make up
+
+      - name: make test
+        run: make test
+
+      - name: make down
+        if: always()
+        run: make down
